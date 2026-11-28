@@ -207,11 +207,15 @@ final class ServerProcessManager: ObservableObject {
     init() {
         let center = NSWorkspace.shared.notificationCenter
         sleepObservers = [
+            // `guard let self` first (as in the termination handler below):
+            // a weak *var* captured by the Task is what Swift 6 flags.
             center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.handleWillSleep() }
+                guard let self else { return }
+                Task { @MainActor in self.handleWillSleep() }
             },
             center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.handleDidWake() }
+                guard let self else { return }
+                Task { @MainActor in self.handleDidWake() }
             }
         ]
     }
