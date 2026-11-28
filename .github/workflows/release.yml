@@ -38,7 +38,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0 # full history, needed for release-notes diffing
 
@@ -54,7 +54,7 @@ jobs:
           xcode-version: "26.3"
 
       - name: Cache vendored Node/Audiobookshelf/ffmpeg
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: Vendor
           key: vendor-${{ hashFiles('vendor-audiobookshelf.sh') }}
