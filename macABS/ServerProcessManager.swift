@@ -74,7 +74,9 @@ enum ServerState {
 
 @MainActor
 final class ServerProcessManager: ObservableObject {
-    @Published private(set) var state: ServerState = .stopped
+    @Published private(set) var state: ServerState = .stopped {
+        didSet { updateSleepAssertion() }
+    }
     @Published private(set) var logLines: [String] = []
 
     /// Mirrors SMAppService.mainApp.status -- kept as its own @Published
@@ -88,6 +90,32 @@ final class ServerProcessManager: ObservableObject {
             UserDefaults.standard.set(startServerAutomatically, forKey: Self.startServerAutomaticallyKey)
         }
     }
+
+    // --- Sleep behaviour (issue #7). Both off by default. ---
+    private static let keepAwakeKey = "keepAwakeWhileRunning"
+    /// Hold an "idle sleep disabled" assertion while the server is running,
+    /// so the Mac doesn't doze off mid-stream. (Closing a laptop lid or
+    /// choosing Sleep still sleeps; that's what the next toggle is for.)
+    @Published var keepAwakeWhileRunning: Bool = UserDefaults.standard.bool(forKey: ServerProcessManager.keepAwakeKey) {
+        didSet {
+            UserDefaults.standard.set(keepAwakeWhileRunning, forKey: Self.keepAwakeKey)
+            updateSleepAssertion()
+        }
+    }
+
+    private static let pauseDuringSleepKey = "pauseDuringSleep"
+    /// Stop the server when the Mac goes to sleep and start it again on wake.
+    @Published var pauseDuringSleep: Bool = UserDefaults.standard.bool(forKey: ServerProcessManager.pauseDuringSleepKey) {
+        didSet { UserDefaults.standard.set(pauseDuringSleep, forKey: Self.pauseDuringSleepKey) }
+    }
+
+    private var sleepActivity: NSObjectProtocol?
+    private var stoppedForSleep = false
+    private var sleepObservers: [NSObjectProtocol] = []
+
+    /// Set by DatabaseMaintainer while it has the server stopped, so nothing
+    /// (Start button, wake-up, update check) brings it back mid-maintenance.
+    @Published var maintenanceBusy = false
 
     // --- Bundled runtime paths (produced by vendor-audiobookshelf.sh) ---
     /// Bundle.main.resourceURL is Contents/Resources inside the running
@@ -176,8 +204,29 @@ final class ServerProcessManager: ObservableObject {
     /// the raw exit code.
     private var isIntentionalStop = false
 
+    init() {
+        let center = NSWorkspace.shared.notificationCenter
+        sleepObservers = [
+            // `guard let self` first (as in the termination handler below):
+            // a weak *var* captured by the Task is what Swift 6 flags.
+            center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+                guard let self else { return }
+                Task { @MainActor in self.handleWillSleep() }
+            },
+            center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                guard let self else { return }
+                Task { @MainActor in self.handleDidWake() }
+            }
+        ]
+    }
+
     func start(isAutoRetry: Bool = false) {
         guard process == nil else { return }
+        guard !maintenanceBusy else {
+            appendLog("Database maintenance is running -- not starting yet.")
+            return
+        }
+        stoppedForSleep = false
         // Fail fast with a readable message instead of a Node EADDRINUSE
         // buried in the log.
         guard Self.isPortFree(serverPort) else {
@@ -280,6 +329,9 @@ final class ServerProcessManager: ObservableObject {
     /// (escalating to SIGKILL if it ignores SIGTERM), so callers can safely
     /// swap runtimes or restore config files afterwards.
     func stopAndWait(timeout: TimeInterval = 20) async {
+        // A crash-retry timer can be pending while no process exists.
+        crashRetryTask?.cancel()
+        crashRetryTask = nil
         guard process != nil else { return }
         stop()
         let deadline = Date().addingTimeInterval(timeout)
@@ -327,6 +379,46 @@ final class ServerProcessManager: ObservableObject {
         Task {
             try? await Task.sleep(for: .seconds(1))
             start()
+        }
+    }
+
+    // MARK: - Sleep
+
+    private func updateSleepAssertion() {
+        var running = false
+        if case .running = state { running = true }
+        if keepAwakeWhileRunning && running {
+            if sleepActivity == nil {
+                sleepActivity = ProcessInfo.processInfo.beginActivity(
+                    options: .idleSystemSleepDisabled,
+                    reason: "Audiobookshelf server is running")
+                appendLog("Keeping the Mac awake while the server runs.")
+            }
+        } else if let activity = sleepActivity {
+            ProcessInfo.processInfo.endActivity(activity)
+            sleepActivity = nil
+            appendLog("No longer keeping the Mac awake.")
+        }
+    }
+
+    private func handleWillSleep() {
+        // suppressAutoRestart is set while the updater is mid-swap; leave
+        // that alone rather than confuse its rollback check.
+        guard pauseDuringSleep, isRunningOrStarting, !maintenanceBusy, !suppressAutoRestart else { return }
+        appendLog("Mac is going to sleep -- stopping the server.")
+        stoppedForSleep = true
+        stop()
+    }
+
+    private func handleDidWake() {
+        guard stoppedForSleep else { return }
+        stoppedForSleep = false
+        Task { [weak self] in
+            // Let the system settle after wake before launching Node.
+            try? await Task.sleep(for: .seconds(2))
+            guard let self, self.process == nil, !self.isRunningOrStarting, !self.maintenanceBusy else { return }
+            self.appendLog("Mac woke up -- starting the server.")
+            self.start()
         }
     }
 

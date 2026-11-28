@@ -125,7 +125,7 @@ final class ABSUpdater: ObservableObject {
     // MARK: - Check + apply
 
     func checkNow() async {
-        guard !isBusy else { return }
+        guard !isBusy, !server.maintenanceBusy else { return }
         phase = .checking
         defer { phase = .idle }
 

@@ -12,6 +12,7 @@ import SwiftUI
 struct MenuContentView: View {
     @EnvironmentObject private var serverManager: ServerProcessManager
     @EnvironmentObject private var updater: ABSUpdater
+    @EnvironmentObject private var maintainer: DatabaseMaintainer
     @State private var portText = ""
 
     var body: some View {
@@ -26,11 +27,11 @@ struct MenuContentView: View {
 
             HStack {
                 Button("Start") { serverManager.start() }
-                    .disabled(isRunningOrStarting || updater.isBusy)
+                    .disabled(isRunningOrStarting || updater.isBusy || maintainer.isBusy)
                 Button("Stop") { serverManager.stop() }
-                    .disabled(!isRunningOrStarting || updater.isBusy)
+                    .disabled(!isRunningOrStarting || updater.isBusy || maintainer.isBusy)
                 Button("Restart") { serverManager.restart() }
-                    .disabled(updater.isBusy)
+                    .disabled(updater.isBusy || maintainer.isBusy)
             }
 
             VStack(alignment: .leading, spacing: 2) {
@@ -53,7 +54,7 @@ struct MenuContentView: View {
             Button("Check for Audiobookshelf Update") {
                 Task { await updater.checkNow() }
             }
-            .disabled(updater.isBusy)
+            .disabled(updater.isBusy || maintainer.isBusy)
 
             Button("Open Web UI") {
                 NSWorkspace.shared.open(serverManager.webUIURL)
@@ -88,12 +89,29 @@ struct MenuContentView: View {
                 NSWorkspace.shared.open(ABSRuntime.supportDirectory)
             }
 
+            VStack(alignment: .leading, spacing: 2) {
+                Button("Compact Database…") {
+                    maintainer.confirmAndCompact()
+                }
+                .disabled(updater.isBusy || maintainer.isBusy)
+                if !maintainer.statusLine.isEmpty {
+                    Text(maintainer.statusLine)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
             Toggle("Open macABS at Login", isOn: Binding(
                 get: { serverManager.launchAtLoginEnabled },
                 set: { serverManager.setLaunchAtLogin($0) }
             ))
 
             Toggle("Auto-start Audiobookshelf", isOn: $serverManager.startServerAutomatically)
+
+            Toggle("Keep Mac awake while running", isOn: $serverManager.keepAwakeWhileRunning)
+
+            Toggle("Pause server during sleep", isOn: $serverManager.pauseDuringSleep)
 
             Divider()
 
