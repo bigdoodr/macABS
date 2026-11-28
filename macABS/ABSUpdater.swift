@@ -381,7 +381,9 @@ final class ABSUpdater: ObservableObject {
         }
         if let backups = try? fm.contentsOfDirectory(atPath: ABSRuntime.backupsDirectory.path) {
             // Names start with a sortable timestamp, so lexicographic == chronological.
-            for name in backups.sorted().dropLast(backupsToKeep) {
+            // Only config-* backups are pruned; erased-* folders (Erase All
+            // Data) are never removed automatically.
+            for name in backups.filter({ $0.hasPrefix("config-") }).sorted().dropLast(backupsToKeep) {
                 try? fm.removeItem(at: ABSRuntime.backupsDirectory.appendingPathComponent(name))
             }
         }
