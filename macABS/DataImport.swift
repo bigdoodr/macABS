@@ -244,7 +244,7 @@ extension DatabaseMaintainer {
         let asideMetadata = aside.appendingPathComponent("metadata", isDirectory: true)
         let hadConfig = hasContent(config)
         let hadMetadata = hasContent(metadata)
-        var movedConfig = false, movedMetadata = false, placedConfig = false, placedMetadata = false
+        var movedConfig = false, movedMetadata = false, placedConfig = false
         do {
             if hadConfig || hadMetadata { try fm.createDirectory(at: aside, withIntermediateDirectories: true) }
             if hadConfig {
@@ -263,11 +263,11 @@ extension DatabaseMaintainer {
             placedConfig = true
             if source.metadata != nil {
                 try fm.moveItem(at: stagedMetadata, to: metadata)
-                placedMetadata = true
             }
         } catch {
-            // Undo, newest step first. Only the copies we placed are removed.
-            if placedMetadata { try? fm.removeItem(at: metadata) }
+            // Undo, newest step first. Only the copy we placed is removed (the
+            // metadata move is the last step, so it can't be what failed after
+            // being placed).
             if placedConfig { try? fm.removeItem(at: config) }
             var restored = true
             if movedMetadata { restored = restored && ((try? fm.moveItem(at: asideMetadata, to: metadata)) != nil) }
