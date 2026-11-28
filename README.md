@@ -11,6 +11,8 @@ A native macOS menu bar app that runs [Audiobookshelf](https://github.com/advply
 - Optional "Open macABS at Login" and "Auto-start Audiobookshelf" (see below)
 - Restarts the server automatically after an unexpected crash (2, 4, 8, 16, 32 seconds, then stops and waits for you; Stop and Quit always win)
 - The server port (default 13378) can be changed from the menu; macABS checks that the port is free and offers to restart
+- "Compact Database…" stops the server, backs up the configuration, runs SQLite's VACUUM to reclaim unused space (it shows the size before and after), then starts the server again. Needs free disk space for a backup plus the rewrite.
+- Sleep options (both off by default): "Keep Mac awake while running" stops idle sleep while the server is up (closing a laptop lid or choosing Sleep still sleeps), and "Pause server during sleep" stops the server when the Mac sleeps and starts it again on wake.
 - On the very first start, opens the web UI so you land in Audiobookshelf's setup wizard
 - "View Logs…" opens a normal window; "Show Data Folder in Finder" opens the folder holding the database, metadata and backups
 - The menu bar icon shows the server state: headphones = running, pause = stopped, arrows = starting, warning triangle = crashed

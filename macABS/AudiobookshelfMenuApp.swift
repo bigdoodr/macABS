@@ -25,12 +25,15 @@ struct AudiobookshelfMenuApp: App {
     // Checks for newer Audiobookshelf payloads and applies them
     // automatically (see ABSUpdater.swift).
     @StateObject private var updater: ABSUpdater
+    // "Compact Database…" (see DatabaseMaintenance.swift).
+    @StateObject private var maintainer: DatabaseMaintainer
 
     init() {
         let manager = ServerProcessManager()
         _serverManager = StateObject(wrappedValue: manager)
         let updater = ABSUpdater(server: manager)
         _updater = StateObject(wrappedValue: updater)
+        _maintainer = StateObject(wrappedValue: DatabaseMaintainer(server: manager, updater: updater))
         updater.startAutomaticChecks()
         // "Start Server Automatically" preference -- fire this once at
         // launch, before the menu is ever opened, rather than from
@@ -46,6 +49,7 @@ struct AudiobookshelfMenuApp: App {
             MenuContentView()
                 .environmentObject(serverManager)
                 .environmentObject(updater)
+                .environmentObject(maintainer)
         } label: {
             // The menu bar icon itself. It changes with the server state
             // (running / starting / stopped / crashed) so a problem is
