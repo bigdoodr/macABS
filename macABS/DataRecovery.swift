@@ -207,7 +207,7 @@ extension DatabaseMaintainer {
         }
     }
 
-    private nonisolated static func stamp() -> String {
+    nonisolated static func stamp() -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyyMMdd-HHmmss"
