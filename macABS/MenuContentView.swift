@@ -125,8 +125,12 @@ struct MenuContentView: View {
 
             HStack {
                 Button("Quit") {
-                    serverManager.stop()
-                    NSApplication.shared.terminate(nil)
+                    // Wait for the server to exit (forcing it if it won't) so
+                    // its port is free the moment the app is gone.
+                    Task {
+                        await serverManager.stopAndWait(timeout: 8)
+                        NSApplication.shared.terminate(nil)
+                    }
                 }
                 Spacer()
                 Text("macABS \(appVersion)")
