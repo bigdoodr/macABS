@@ -34,6 +34,14 @@ nonisolated struct ImportSource: Sendable {
     let metadataSize: Int64
 }
 
+/// What a finished import did, for the status line and log.
+nonisolated struct ImportResult: Sendable {
+    /// Folder in backups/ holding the data that was replaced, if any.
+    let aside: String?
+    /// Audiobookshelf's old backup folder, if it had to be repointed.
+    let repointedBackupPath: String?
+}
+
 extension DatabaseMaintainer {
     // MARK: - Flow
 
@@ -87,19 +95,20 @@ extension DatabaseMaintainer {
         let config = ABSRuntime.configDirectory
         let metadata = ABSRuntime.metadataDirectory
         let backups = ABSRuntime.backupsDirectory
-        let outcome: Result<String?, Error> = await Task.detached(priority: .utility) {
+        let outcome: Result<ImportResult, Error> = await Task.detached(priority: .utility) {
             Result { try Self.performImport(source: source, config: config, metadata: metadata, backups: backups) }
         }.value
 
         let message: String
         switch outcome {
-        case .success(let aside):
-            if let aside {
-                message = "Imported data from “\(picked.lastPathComponent)”. Your previous data is in backups/\(aside)."
-            } else {
-                message = "Imported data from “\(picked.lastPathComponent)”."
-            }
+        case .success(let result):
+            var text = "Imported data from “\(picked.lastPathComponent)”."
+            if let aside = result.aside { text += " Your previous data is in backups/\(aside)." }
+            message = text
             server.log(message)
+            if let old = result.repointedBackupPath {
+                server.log("Audiobookshelf's backup folder pointed to \(old), which can't be used on this Mac; it now uses this app's metadata/backups folder.")
+            }
         case .failure(let error):
             message = "Import failed: \(error.localizedDescription) Your data was left as it was."
             server.log(message)
@@ -208,7 +217,7 @@ extension DatabaseMaintainer {
 
     /// Returns the name of the folder in backups/ that now holds the data
     /// that was replaced, or nil if macABS had no data to move aside.
-    private nonisolated static func performImport(source: ImportSource, config: URL, metadata: URL, backups: URL) throws -> String? {
+    private nonisolated static func performImport(source: ImportSource, config: URL, metadata: URL, backups: URL) throws -> ImportResult {
         let fm = FileManager.default
         let parent = config.deletingLastPathComponent()
 
@@ -236,6 +245,12 @@ extension DatabaseMaintainer {
             cleanStaging()
             throw ImportError.copy("could not copy the files (\(describe(error))).")
         }
+
+        // Audiobookshelf stores its backup folder as an absolute path in the
+        // database, and refuses to start if it can't create it (for example
+        // /Users/<other user>/... from another Mac). Fix the copy, never the
+        // source.
+        let repointed = repairBackupPath(database: stagedConfig.appendingPathComponent("absdatabase.sqlite"), metadata: metadata)
 
         // 2. Move the current data aside, then put the copies in place.
         let asideName = "before-import-\(stamp())"
@@ -282,7 +297,39 @@ extension DatabaseMaintainer {
             }
             throw ImportError.failed("could not move the data into place (\(describe(error))).")
         }
-        return (hadConfig || hadMetadata) ? asideName : nil
+        return ImportResult(aside: (hadConfig || hadMetadata) ? asideName : nil, repointedBackupPath: repointed)
+    }
+
+    /// If the database's stored backup folder can't be created on this Mac,
+    /// point it at <metadata>/backups (Audiobookshelf's own default) and
+    /// return the old value. Best effort: if the setting isn't there or
+    /// sqlite3 objects, nothing is changed.
+    private nonisolated static func repairBackupPath(database: URL, metadata: URL) -> String? {
+        let query = "SELECT json_extract(value,'$.backupPath') FROM settings WHERE key='server-settings';"
+        let stored = ((try? sqlite(database, query)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !stored.isEmpty, stored != "null" else { return nil }
+        if canCreateDirectory(URL(fileURLWithPath: stored)) { return nil }
+
+        let replacement = metadata.appendingPathComponent("backups", isDirectory: true).path
+        let escaped = replacement.replacingOccurrences(of: "'", with: "''")
+        let update = "UPDATE settings SET value = json_set(value,'$.backupPath','\(escaped)') WHERE key='server-settings';"
+        guard (try? sqlite(database, update)) != nil else { return nil }
+        return stored
+    }
+
+    /// True if `url` exists as a directory, or its nearest existing ancestor
+    /// is a directory this user can write to (so it could be created).
+    private nonisolated static func canCreateDirectory(_ url: URL) -> Bool {
+        let fm = FileManager.default
+        var candidate = url
+        while !fm.fileExists(atPath: candidate.path) {
+            let parent = candidate.deletingLastPathComponent()
+            if parent.path == candidate.path { return false }
+            candidate = parent
+        }
+        var isDirectory: ObjCBool = false
+        _ = fm.fileExists(atPath: candidate.path, isDirectory: &isDirectory)
+        return isDirectory.boolValue && fm.isWritableFile(atPath: candidate.path)
     }
 
     private nonisolated static func hasContent(_ directory: URL) -> Bool {
