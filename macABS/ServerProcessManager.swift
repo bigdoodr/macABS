@@ -112,6 +112,14 @@ final class ServerProcessManager: ObservableObject {
     private var sleepActivity: NSObjectProtocol?
     private var stoppedForSleep = false
     private var sleepObservers: [NSObjectProtocol] = []
+    /// Stops the server when the app is terminated by anything other than the
+    /// Quit button (logout, restart, the system closing the app).
+    private var terminationObserver: NSObjectProtocol?
+
+    // --- Leftover server from an earlier macABS (issue #24) ---
+    private var reapingOrphan = false
+    private var startCancelledDuringReap = false
+    private var pidFileURL: URL { ABSRuntime.supportDirectory.appendingPathComponent("server.pid") }
 
     /// Set by DatabaseMaintainer while it has the server stopped, so nothing
     /// (Start button, wake-up, update check) brings it back mid-maintenance.
@@ -218,6 +226,12 @@ final class ServerProcessManager: ObservableObject {
                 Task { @MainActor in self.handleDidWake() }
             }
         ]
+        terminationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            MainActor.assumeIsolated { self.stop() }
+        }
     }
 
     func start(isAutoRetry: Bool = false) {
@@ -227,6 +241,12 @@ final class ServerProcessManager: ObservableObject {
             return
         }
         stoppedForSleep = false
+        guard !reapingOrphan else { return }
+        // A server left over from an earlier macABS would still hold the port.
+        if let leftover = OrphanedServer.find(pidFile: pidFileURL) {
+            reapOrphan(leftover, isAutoRetry: isAutoRetry)
+            return
+        }
         // Fail fast with a readable message instead of a Node EADDRINUSE
         // buried in the log.
         guard Self.isPortFree(serverPort) else {
@@ -288,6 +308,7 @@ final class ServerProcessManager: ObservableObject {
         task.terminationHandler = { [weak self] proc in
             guard let self else { return }
             Task { @MainActor in
+                OrphanedServer.removePID(at: self.pidFileURL, ifMatching: proc.processIdentifier)
                 self.process = nil
                 self.runningPort = nil
                 self.healthCheckTask?.cancel()
@@ -309,6 +330,7 @@ final class ServerProcessManager: ObservableObject {
         do {
             try task.run()
             process = task
+            OrphanedServer.writePID(task.processIdentifier, to: pidFileURL)
             beginHealthChecking()
         } catch {
             runningPort = nil
@@ -320,9 +342,34 @@ final class ServerProcessManager: ObservableObject {
     func stop() {
         crashRetryTask?.cancel()
         crashRetryTask = nil
+        if reapingOrphan { startCancelledDuringReap = true }
         isIntentionalStop = true
         healthCheckTask?.cancel()
         process?.terminate()
+    }
+
+    /// Stops a server left running by an earlier macABS, then carries on with
+    /// the start that found it. Stop during this window cancels the start.
+    private func reapOrphan(_ pid: pid_t, isAutoRetry: Bool) {
+        reapingOrphan = true
+        startCancelledDuringReap = false
+        state = .starting
+        appendLog("Found an Audiobookshelf server left running by an earlier macABS (process \(pid)) -- stopping it first.")
+        Task {
+            let stopped = await OrphanedServer.terminate(pid, gracePeriod: 8)
+            // Removed either way so a stubborn process can't make every
+            // Start loop here; the port check below reports it clearly.
+            OrphanedServer.removePID(at: pidFileURL)
+            reapingOrphan = false
+            appendLog(stopped ? "Stopped the leftover server." : "Could not stop the leftover server (process \(pid)).")
+            if startCancelledDuringReap {
+                startCancelledDuringReap = false
+                state = .stopped
+                appendLog("Start cancelled.")
+                return
+            }
+            start(isAutoRetry: isAutoRetry)
+        }
     }
 
     /// Stops the server and suspends until the process has really exited
