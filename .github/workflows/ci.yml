@@ -1,6 +1,6 @@
 name: Build check
 
-# Compiles the app on every pull request, unsigned, so compile errors and
+# Compiles the app on every pull request, ad-hoc signed, so compile errors and
 # Swift warnings show up on the PR before anyone opens Xcode. This is a
 # compile check only: it does not vendor Audiobookshelf, sign, notarize or
 # launch the app -- release.yml does all of that for real releases.
@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   build:
-    name: Compile (unsigned Debug build)
+    name: Compile (ad-hoc signed Debug build)
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -45,7 +45,7 @@ jobs:
           set -o pipefail
           xcodebuild -project macABS.xcodeproj -scheme macABS -configuration Debug \
             -destination 'platform=macOS,arch=arm64' \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="-" DEVELOPMENT_TEAM="" \
             build 2>&1 | tee "$RUNNER_TEMP/build.log"
 
       # Runs even when the build failed, so errors become annotations on the
