@@ -94,7 +94,8 @@ struct MenuContentView: View {
                     maintainer.confirmAndCompact()
                 }
                 .disabled(updater.isBusy || maintainer.isBusy)
-                Menu("Backups & Reset") {
+                Menu("Data & Backups") {
+                    Button("Import Existing Data…") { maintainer.confirmAndImport() }
                     Button("Restore from Backup…") { maintainer.confirmAndRestore() }
                     Divider()
                     Button("Erase All Data…", role: .destructive) { maintainer.confirmAndErase() }
