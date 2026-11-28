@@ -94,6 +94,13 @@ struct MenuContentView: View {
                     maintainer.confirmAndCompact()
                 }
                 .disabled(updater.isBusy || maintainer.isBusy)
+                Menu("Backups & Reset") {
+                    Button("Restore from Backup…") { maintainer.confirmAndRestore() }
+                    Divider()
+                    Button("Erase All Data…", role: .destructive) { maintainer.confirmAndErase() }
+                }
+                .fixedSize()
+                .disabled(updater.isBusy || maintainer.isBusy)
                 if !maintainer.statusLine.isEmpty {
                     Text(maintainer.statusLine)
                         .font(.caption2)

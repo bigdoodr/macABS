@@ -19,13 +19,14 @@ import Foundation
 
 @MainActor
 final class DatabaseMaintainer: ObservableObject {
-    @Published private(set) var isBusy = false
+    // Not private(set): DataRecovery.swift (restore / erase) shares them.
+    @Published var isBusy = false
     /// Last outcome, shown under the menu item. Not persisted.
-    @Published private(set) var statusLine = ""
+    @Published var statusLine = ""
 
-    private let server: ServerProcessManager
-    private let updater: ABSUpdater
-    private let backupsToKeep = 3
+    let server: ServerProcessManager
+    let updater: ABSUpdater
+    let backupsToKeep = 3
 
     init(server: ServerProcessManager, updater: ABSUpdater) {
         self.server = server
@@ -149,18 +150,19 @@ final class DatabaseMaintainer: ObservableObject {
 
         // Same policy as the update backups: newest few only. Names start
         // with a sortable timestamp.
+        // Only config-* backups; erased-* folders are never pruned.
         if let names = try? fm.contentsOfDirectory(atPath: backups.path) {
-            for name in names.sorted().dropLast(keep) {
+            for name in names.filter({ $0.hasPrefix("config-") }).sorted().dropLast(keep) {
                 try? fm.removeItem(at: backups.appendingPathComponent(name))
             }
         }
         return CompactResult(before: before, after: after, backupName: backup.lastPathComponent)
     }
 
-    private nonisolated static func sqlite(_ database: URL, _ sql: String) throws -> String {
+    nonisolated static func sqlite(_ database: URL, _ sql: String, readOnly: Bool = false) throws -> String {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
-        process.arguments = [database.path, sql]
+        process.arguments = (readOnly ? ["-readonly"] : []) + [database.path, sql]
         let out = Pipe()
         let err = Pipe()
         process.standardOutput = out
@@ -176,12 +178,12 @@ final class DatabaseMaintainer: ObservableObject {
         return String(data: outData, encoding: .utf8) ?? ""
     }
 
-    private nonisolated static func fileSize(_ url: URL) -> Int64 {
+    nonisolated static func fileSize(_ url: URL) -> Int64 {
         let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? NSNumber
         return size?.int64Value ?? 0
     }
 
-    private nonisolated static func directorySize(_ url: URL) -> Int64 {
+    nonisolated static func directorySize(_ url: URL) -> Int64 {
         guard let walker = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey]) else { return 0 }
         var total: Int64 = 0
         for case let file as URL in walker {
@@ -190,7 +192,7 @@ final class DatabaseMaintainer: ObservableObject {
         return total
     }
 
-    private nonisolated static func format(_ bytes: Int64) -> String {
+    nonisolated static func format(_ bytes: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 }

@@ -64,6 +64,7 @@ enum ABSRuntime {
     static var versionsDirectory: URL { supportDirectory.appendingPathComponent("versions", isDirectory: true) }
     static var backupsDirectory: URL { supportDirectory.appendingPathComponent("backups", isDirectory: true) }
     static var configDirectory: URL { supportDirectory.appendingPathComponent("config", isDirectory: true) }
+    static var metadataDirectory: URL { supportDirectory.appendingPathComponent("metadata", isDirectory: true) }
     private static var stateURL: URL { supportDirectory.appendingPathComponent("runtime-state.json") }
 
     // MARK: - State
