@@ -10,7 +10,9 @@
 #      its OWN Node, so an ABS release that raises its Node requirement (v2.37.0
 #      went to Node 24) needs no macABS app rebuild.
 #   2. Runs vendor-audiobookshelf.sh with those versions (clone, npm ci,
-#      TypeScript build if the tag has one, client build, ffmpeg/ffprobe).
+#      TypeScript build if the tag has one, the web client (built from
+#      client/ up to v2.x, or the prebuilt React runtime from v3.0), and
+#      ffmpeg/ffprobe).
 #   3. Ad-hoc signs node, ffmpeg/ffprobe and every native module. Apple
 #      Silicon refuses to run unsigned arm64 code.
 #   4. Launches the result and requires /healthcheck to pass. If that
