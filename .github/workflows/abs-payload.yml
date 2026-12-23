@@ -43,18 +43,26 @@ env:
   MIN_AGE_HOURS: "24"
 
 jobs:
-  payload:
-    name: Build and publish payload
-    runs-on: macos-15
-    timeout-minutes: 45
+  # Deciding needs no Mac, so it runs on Linux. The macOS job below starts only
+  # when there is something to build. Before this split, every 6-hourly check
+  # waited for a hosted macOS runner even when it would do nothing, and when
+  # GitHub had none free the check was cancelled after 15 minutes and emailed
+  # a failure. A build that does need a Mac and can't get one is simply tried
+  # again on the next scheduled run.
+  decide:
+    name: Decide what to build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      build: ${{ steps.decide.outputs.build }}
+      tag: ${{ steps.decide.outputs.tag }}
+      release_tag: ${{ steps.decide.outputs.release_tag }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
       - name: Decide what to build
         id: decide
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           INPUT_TAG: ${{ inputs.abs_tag }}
           REBUILD: ${{ inputs.rebuild }}
           EVENT: ${{ github.event_name }}
@@ -92,16 +100,24 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "release_tag=$release_tag" >> "$GITHUB_OUTPUT"
 
+  payload:
+    name: Build and publish payload
+    needs: decide
+    if: needs.decide.outputs.build == 'true'
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
       - name: Build payload (includes launch test)
-        if: steps.decide.outputs.build == 'true'
-        run: ./scripts/build-abs-payload.sh "${{ steps.decide.outputs.tag }}"
+        run: ./scripts/build-abs-payload.sh "${{ needs.decide.outputs.tag }}"
 
       - name: Publish release
-        if: steps.decide.outputs.build == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.decide.outputs.tag }}
-          RELEASE_TAG: ${{ steps.decide.outputs.release_tag }}
+          TAG: ${{ needs.decide.outputs.tag }}
+          RELEASE_TAG: ${{ needs.decide.outputs.release_tag }}
         run: |
           set -euo pipefail
           # Replace an existing release when rebuilding.
