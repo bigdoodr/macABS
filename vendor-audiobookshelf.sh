@@ -16,6 +16,9 @@
 #   Vendor/node/bin/node
 #   Vendor/audiobookshelf/  (index.js, server/, client/dist/, node_modules/,
 #                            ffmpeg, ffprobe)
+# From Audiobookshelf v3.0 the Nuxt client/ is gone: the web UI is a prebuilt
+# React (Next.js) runtime in client-react/, and the app launches it through
+# macabs-start.js (see write_react_launcher below).
 
 set -euo pipefail
 
@@ -120,7 +123,7 @@ vendor_node() {
 # ---------------------------------------------------------------------------
 vendor_audiobookshelf() {
     if [ -f "${VENDOR_ABS_DIR}/macabs-payload.json" ] && [ -d "${VENDOR_ABS_DIR}/node_modules/sequelize" ] \
-       && [ -f "${VENDOR_ABS_DIR}/client/dist/200.html" ]; then
+       && { [ -f "${VENDOR_ABS_DIR}/client/dist/200.html" ] || [ -f "${VENDOR_ABS_DIR}/client-react/.next/BUILD_ID" ]; }; then
         log "Audiobookshelf already vendored and built, skipping."
         return
     fi
@@ -170,17 +173,33 @@ vendor_audiobookshelf() {
         (cd "${VENDOR_ABS_DIR}" && "${npm_bin}" ci --omit=dev)
     fi
 
-    log "Building client (Nuxt frontend)"
-    (cd "${VENDOR_ABS_DIR}/client" && "${npm_bin}" ci && "${npm_bin}" run generate)
+    # v3.0 dropped the Nuxt client/ folder. Its web UI is a prebuilt React
+    # (Next.js) runtime that upstream publishes as a release archive; the
+    # pinned version is "clientReactRelease" in package.json and
+    # scripts/fetch-client-react-runtime.js downloads it. The archive is plain
+    # JavaScript (no native modules), so the same one works on macOS.
+    local react_client=0
+    if [ -f "${VENDOR_ABS_DIR}/scripts/fetch-client-react-runtime.js" ]; then
+        react_client=1
+    fi
 
-    # client/node_modules is Nuxt's build tooling (webpack, babel, etc.) --
-    # ~400MB+, only needed to produce client/dist above. The running
-    # server serves client/dist as static files and never touches
-    # client/node_modules again, so it doesn't belong in the shipped
-    # bundle. This is the single biggest size difference between "builds
-    # cleanly" and "matches the ~180MB a user would expect."
-    log "Removing client/node_modules (build tooling only, not needed at runtime)"
-    rm -rf "${VENDOR_ABS_DIR}/client/node_modules"
+    if [ "${react_client}" = 1 ]; then
+        log "Fetching prebuilt React client (v3+ web UI)"
+        (cd "${VENDOR_ABS_DIR}" && node scripts/fetch-client-react-runtime.js --out "${VENDOR_ABS_DIR}/client-react")
+        write_react_launcher
+    else
+        log "Building client (Nuxt frontend)"
+        (cd "${VENDOR_ABS_DIR}/client" && "${npm_bin}" ci && "${npm_bin}" run generate)
+
+        # client/node_modules is Nuxt's build tooling (webpack, babel, etc.) --
+        # ~400MB+, only needed to produce client/dist above. The running
+        # server serves client/dist as static files and never touches
+        # client/node_modules again, so it doesn't belong in the shipped
+        # bundle. This is the single biggest size difference between "builds
+        # cleanly" and "matches the ~180MB a user would expect."
+        log "Removing client/node_modules (build tooling only, not needed at runtime)"
+        rm -rf "${VENDOR_ABS_DIR}/client/node_modules"
+    fi
 
     # --omit=dev above skips devDependencies for the root install (mocha,
     # nodemon, etc. -- not needed at runtime, and this is also most of
@@ -195,6 +214,13 @@ vendor_audiobookshelf() {
     if [ "${compiled_server}" = 1 ]; then
         entry="dist-server/index.js"
     fi
+    if [ "${react_client}" = 1 ]; then
+        if [ ! -f "${VENDOR_ABS_DIR}/${entry}" ]; then
+            echo "ERROR: expected server entry point ${entry} was not produced by the build." >&2
+            exit 1
+        fi
+        entry="macabs-start.js"
+    fi
     if [ ! -f "${VENDOR_ABS_DIR}/${entry}" ]; then
         echo "ERROR: expected server entry point ${entry} was not produced by the build." >&2
         exit 1
@@ -208,6 +234,66 @@ vendor_audiobookshelf() {
     ' "${VENDOR_ABS_DIR}" "${entry}" "${ABS_REF}" "${NODE_VERSION}"
 
     log "Audiobookshelf vendored: $(cd "${VENDOR_ABS_DIR}" && "${node_bin}" -e "console.log(require('./package.json').version)") (entry: ${entry})"
+}
+
+# Writes audiobookshelf/macabs-start.js, the entry point for v3+ builds.
+#
+# v3 exits at startup unless REACT_CLIENT_PATH points at the React client.
+# macABS copies that are already installed don't set it (their launch code
+# predates v3), and the updater launches whatever "entry" macabs-payload.json
+# names, so this small launcher sets it and then starts the real server. That
+# lets a v3 payload run on existing installs without a new macABS release.
+#
+# Next.js also rewrites files under client-react/.next on every start, so the
+# client must be writable. A payload in Application Support is; a copy bundled
+# inside the signed .app is not, so for that case the launcher runs from a
+# per-build copy in the user's temp folder.
+write_react_launcher() {
+    cat > "${VENDOR_ABS_DIR}/macabs-start.js" <<'LAUNCHER'
+// Written by macABS's vendor-audiobookshelf.sh. Sets REACT_CLIENT_PATH, which
+// Audiobookshelf 3.0+ requires, then starts the server (dist-server/index.js).
+'use strict'
+const fs = require('fs')
+const os = require('os')
+const path = require('path')
+
+function makeWritable(dir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name)
+    if (entry.isSymbolicLink()) continue
+    try { fs.chmodSync(full, fs.statSync(full).mode | 0o200) } catch {}
+    if (entry.isDirectory()) makeWritable(full)
+  }
+}
+
+function writableClientPath() {
+  const shipped = path.join(__dirname, 'client-react')
+  const insideAppBundle = shipped.includes('.app/Contents/')
+  if (!insideAppBundle) {
+    try {
+      fs.accessSync(path.join(shipped, '.next'), fs.constants.W_OK)
+      return shipped
+    } catch {}
+  }
+  const buildId = fs.readFileSync(path.join(shipped, '.next', 'BUILD_ID'), 'utf8').trim()
+  const copy = path.join(os.tmpdir(), 'macabs-client-react', buildId)
+  if (!fs.existsSync(path.join(copy, '.next', 'BUILD_ID'))) {
+    const partial = `${copy}.partial-${process.pid}`
+    fs.rmSync(partial, { recursive: true, force: true })
+    fs.mkdirSync(path.dirname(copy), { recursive: true })
+    fs.cpSync(shipped, partial, { recursive: true, verbatimSymlinks: true })
+    makeWritable(path.join(partial, '.next'))
+    fs.rmSync(copy, { recursive: true, force: true })
+    fs.renameSync(partial, copy)
+  }
+  return copy
+}
+
+if (!String(process.env.REACT_CLIENT_PATH || '').trim()) {
+  process.env.REACT_CLIENT_PATH = writableClientPath()
+}
+require('./dist-server/index.js')
+LAUNCHER
 }
 
 # ---------------------------------------------------------------------------
