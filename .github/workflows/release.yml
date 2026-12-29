@@ -20,8 +20,10 @@ on:
         type: string
         required: true
 
+# Each job asks for only what it needs. When auto-release.yml calls this
+# workflow, its "release" job must grant at least the same permissions.
 permissions:
-  contents: write
+  contents: read
 
 env:
   TAG: ${{ inputs.tag || github.ref_name }}
@@ -32,15 +34,62 @@ env:
   BUNDLE_ID: rocks.scruggsfam.macABS
 
 jobs:
-  release:
-    name: Build, sign, notarize, and publish
-    runs-on: macos-15
-    timeout-minutes: 60
+  # GitHub Copilot CLI writes the release notes. It signs in with the token
+  # GitHub creates for this run, so there is no API key to store or renew, and
+  # usage counts against the repository owner's Copilot plan.
+  #
+  # This is a separate job so Copilot never runs on the Mac that holds the
+  # signing keychain, and its token can't write to the repository. Nothing
+  # here can fail a release: without notes from this job, the release job
+  # publishes the commit list instead.
+  notes:
+    name: Write release notes with Copilot
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      contents: read
+      copilot-requests: write
+    outputs:
+      notes: ${{ steps.copilot.outputs.notes }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          fetch-depth: 0 # full history, needed for release-notes diffing
+          fetch-depth: 0 # full history and tags, to diff against the last release
+          persist-credentials: false
+
+      - name: Install Copilot CLI
+        run: npm install -g @github/copilot@1
+
+      - name: Write release notes
+        id: copilot
+        timeout-minutes: 5
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          notes="$(scripts/release-notes.sh copilot "$TAG")"
+          delimiter="notes-$(openssl rand -hex 16)"
+          {
+            echo "notes<<$delimiter"
+            printf '%s\n' "$notes"
+            echo "$delimiter"
+          } >> "$GITHUB_OUTPUT"
+
+  release:
+    name: Build, sign, notarize, and publish
+    needs: notes
+    if: ${{ !cancelled() }} # release even if the notes job failed
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # full history and tags, for the backup release notes
 
       # GitHub-hosted macos-15 runners don't have Xcode 27 yet (only a
       # public preview exists as of this writing) -- 26.3 is the newest
@@ -167,64 +216,18 @@ jobs:
             "$RUNNER_TEMP/Export/macABS.app" \
             "dist/macABS-${{ steps.version.outputs.version }}.zip"
 
-      - name: Determine previous tag
-        id: prev_tag
-        run: |
-          # Only app tags (vX.Y.Z). The "abs-vX.Y.Z" tags created by the
-          # abs-payload workflow must not count as the "previous release".
-          # (The current tag may not exist yet, so exclude it by name.)
-          prev="$(git tag --list 'v[0-9]*' --sort=-version:refname | grep -vxF "$TAG" | head -1 || true)"
-          echo "tag=$prev" >> "$GITHUB_OUTPUT"
-
-      # anthropics/claude-code-action refuses to run on a plain "push"
-      # event (it's built around issue/PR-comment workflows), which is
-      # exactly how this workflow triggers -- so this calls the Anthropic
-      # API directly instead of going through that action.
-      - name: Generate release notes with Claude
+      # Copilot's notes from the notes job, or the commit list if there are
+      # none, so a release never ships with empty notes.
+      - name: Choose release notes
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          PREV_TAG: ${{ steps.prev_tag.outputs.tag }}
-          CUR_TAG: ${{ env.TAG }}
+          COPILOT_NOTES: ${{ needs.notes.outputs.notes }}
         run: |
           set -euo pipefail
-          if [ -n "$PREV_TAG" ]; then
-            range="$PREV_TAG..HEAD"
+          if [ -n "${COPILOT_NOTES//[[:space:]]/}" ]; then
+            printf '%s\n' "$COPILOT_NOTES" > RELEASE_NOTES.md
           else
-            range="HEAD"
-          fi
-          log="$(git log "$range" --no-merges)"
-          diffstat="$(git diff "$range" --stat)"
-
-          jq -n \
-            --arg model "claude-sonnet-5-5" \
-            --arg tag "$CUR_TAG" \
-            --arg log "$log" \
-            --arg diffstat "$diffstat" \
-            '{
-              model: $model,
-              max_tokens: 2048,
-              messages: [{
-                role: "user",
-                content: ("Write concise, user-facing release notes in Markdown for macABS " + $tag + ".\n\nWrite for someone deciding whether to update the app, not for a developer reading commit messages -- describe user-visible effect, not implementation. Use headings like \"Fixes\" and \"Changes\" only where relevant, skip empty sections, and do not include a title line.\n\nCommit log:\n" + $log + "\n\nDiffstat:\n" + $diffstat)
-              }]
-            }' > /tmp/request.json
-
-          curl -sS https://api.anthropic.com/v1/messages \
-            -H "x-api-key: $ANTHROPIC_API_KEY" \
-            -H "anthropic-version: 2023-06-01" \
-            -H "content-type: application/json" \
-            -d @/tmp/request.json > /tmp/response.json
-
-          # Take every text block (the first content block is not always
-          # text). If the API errored or returned no text, fall back to the
-          # commit list so a release never ships with empty notes.
-          notes="$(jq -r '[.content[]? | select(.type == "text") | .text] | join("\n")' /tmp/response.json 2>/dev/null || true)"
-          if [ -z "${notes//[[:space:]]/}" ]; then
-            echo "::warning::Release-note generation returned no text; using the commit list instead."
-            jq -c '{type, stop_reason, content_types: [.content[]?.type], error}' /tmp/response.json >&2 || head -c 500 /tmp/response.json >&2
-            { echo "## What's changed"; echo; git log "$range" --no-merges --pretty='- %s'; } > RELEASE_NOTES.md
-          else
-            printf '%s\n' "$notes" > RELEASE_NOTES.md
+            echo "::warning::No release notes from Copilot (see the notes job); using the commit list instead."
+            scripts/release-notes.sh commits "$TAG" > RELEASE_NOTES.md
           fi
           cat RELEASE_NOTES.md
 
