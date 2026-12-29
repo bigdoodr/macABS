@@ -46,6 +46,8 @@ Menu → "Check for Audiobookshelf Update" runs a check immediately. A new macAB
 
 Merging a pull request into `main` publishes a new signed, notarized app release **only if the PR has a label**: `release:patch`, `release:minor` or `release:major` (`.github/workflows/auto-release.yml`). Without a label nothing is released. To keep an issue open until the release ships, name it in the PR body on a line such as `Ships: #5, #6` — after the release succeeds those issues get a "Shipped in vX.Y.Z" comment and are closed. Pushing a `vX.Y.Z` tag by hand still works too.
 
+GitHub Copilot CLI writes the release notes from the commits since the last release (`scripts/release-notes.sh`). It uses the token GitHub creates for each run, so there is no API key to renew, and usage counts against the repository owner's Copilot plan. If Copilot isn't available, the release goes out with a plain commit list instead.
+
 ## Requirements
 
 - macOS 14 or later

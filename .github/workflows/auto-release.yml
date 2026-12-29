@@ -90,8 +90,10 @@ jobs:
     with:
       tag: ${{ needs.plan.outputs.tag }}
     secrets: inherit
+    # At least what the jobs in release.yml ask for, or the run won't start.
     permissions:
       contents: write
+      copilot-requests: write # GitHub Copilot writes the release notes
 
   follow-up:
     name: Comment on and close shipped issues
